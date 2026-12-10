@@ -145,14 +145,17 @@ async function computeAnalysis({
         feats: header.map((name, index) => ({ number: Number(/^feature_(\d+)$/.exec(name)?.[1]), index }))
           .filter(({ number }) => Number.isInteger(number))
           .sort((a, b) => a.number - b.number)
-          .map(({ index }) => index),
+          .map(({ index, number }) => ({ index, number })),
       };
+      if (remoteGraph && (cols.feats.length !== 165 || cols.feats.some(({ number }, index) => number !== index + 1))) {
+        throw new Error('Trained inference requires every column from feature_1 through feature_165 exactly once.');
+      }
     }
     const id = rec[cols.id].trim();
     batch.push({
       id,
       timeStep: Number(rec[cols.ts]),
-      features: cols.feats.map((i) => Number(rec[i])),
+      features: cols.feats.map(({ index }) => Number(rec[index])),
       ...(!remoteGraph && { graph: graph.nodes.get(id) }),
     });
     if (batch.length >= batchSize) await flush();

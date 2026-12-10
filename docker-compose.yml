@@ -1,5 +1,4 @@
-# docker compose up --build                      -> API + MongoDB, built-in mock scoring
-# docker compose --profile model up --build      -> also starts the Python model service (set MODEL_SERVICE_MODE=http)
+# docker compose up --build starts the API, MongoDB and trained models.
 services:
   mongo:
     image: mongo:7
@@ -19,13 +18,15 @@ services:
     depends_on:
       mongo:
         condition: service_healthy
+      model-service:
+        condition: service_healthy
     ports:
       - "${PORT:-4000}:4000"
     environment:
       PORT: 4000
       MONGO_URI: mongodb://mongo:27017/fraudguard
       CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:5173}
-      MODEL_SERVICE_MODE: ${MODEL_SERVICE_MODE:-mock}
+      MODEL_SERVICE_MODE: ${MODEL_SERVICE_MODE:-http}
       MODEL_SERVICE_URL: ${MODEL_SERVICE_URL:-http://model-service:8000}
       RATE_LIMIT_ENABLED: ${RATE_LIMIT_ENABLED:-true}
       TRUST_PROXY: ${TRUST_PROXY:-}
@@ -33,11 +34,16 @@ services:
       - uploads:/data/uploads
 
   model-service:
-    profiles: ["model"]
     build: ./model-service-stub
     restart: unless-stopped
     volumes:
-    - uploads:/data/uploads:ro
+      - uploads:/data/uploads:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3).close()"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
 
 
 volumes:

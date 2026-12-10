@@ -44,7 +44,7 @@ module.exports = {
       delete: op('Datasets', 'Delete a dataset with its analyses, results and files', { params: [id('id', 'Dataset id')], status: '204', ok: { description: 'Deleted' }, errors: [404, 409] }),
     },
     '/api/datasets/{id}/files': {
-      post: op('Datasets', 'Upload or replace one CSV (multipart field "file"; max 100 MB)', {
+      post: op('Datasets', 'Upload or replace one CSV (multipart field "file"; max 600 MB)', {
         params: [id('id', 'Dataset id'), q('kind', 'Which file', { type: 'string', enum: ['transactions', 'edges', 'classes'] }, { required: true })],
         body: { required: true, content: { 'multipart/form-data': { schema: { type: 'object', properties: { file: { type: 'string', format: 'binary' } }, required: ['file'] } } } }, errors: [400, 404, 409],
       }),

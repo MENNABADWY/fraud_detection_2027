@@ -1,4 +1,5 @@
 """Model inference and graph features for the FraudGuard API."""
+import logging
 import os
 import joblib
 import pandas as pd
@@ -48,6 +49,7 @@ FEATURE_SETS = {
 }
 
 
+logger = logging.getLogger(__name__)
 ARTIFACTS = {}
 
 for model_name, feature_sets in MODEL_FILES.items():
@@ -56,12 +58,10 @@ for model_name, feature_sets in MODEL_FILES.items():
 
         path = os.path.join(MODELS_DIR, filename)
 
-        if not os.path.exists(path):
-            continue
-
-        ARTIFACTS[(model_name, feature_set)] = (
-            joblib.load(path)
-        )
+        try:
+            ARTIFACTS[(model_name, feature_set)] = joblib.load(path)
+        except Exception:
+            logger.exception("Unable to load model artifact %s", filename)
 
 
 # Cache graph features for each running analysis.
@@ -104,7 +104,9 @@ def validate_path(path):
 
 @app.get("/health")
 def health():
-    return {"status": "ok"}
+    if not ARTIFACTS:
+        raise HTTPException(503, "No trained model artifacts could be loaded")
+    return {"status": "ok", "loadedVariants": len(ARTIFACTS)}
 
 
 @app.get("/models")
@@ -127,7 +129,12 @@ def list_models():
                 "name": MODEL_NAMES[model_name],
                 "type": "Supervised classifier",
                 "available": True,
-                "featureSets": available_sets
+                "featureSets": available_sets,
+                "thresholds": {
+                    feature_set: float(ARTIFACTS[(model_name, feature_set)]["threshold"])
+                    for feature_set in available_sets
+                    if ARTIFACTS[(model_name, feature_set)].get("threshold") is not None
+                }
             })
 
     return {"models": result}
@@ -140,17 +147,20 @@ def prepare_graph(req: PrepareRequest):
     edges_path = validate_path(req.edgesPath)
 
     transactions = pd.read_csv(
-        tx_path,
-        dtype={"transaction_id": str}
+        tx_path, dtype=str, keep_default_na=False,
+        usecols=lambda column: column.strip() in {"transaction_id", "time_step"}
     )
+    transactions.columns = transactions.columns.str.strip()
+    transactions["transaction_id"] = transactions["transaction_id"].str.strip()
+    transactions["time_step"] = transactions["time_step"].astype(int)
 
     edges = pd.read_csv(
-        edges_path,
-        dtype={
-            "source_id": str,
-            "target_id": str
-        }
+        edges_path, dtype=str, keep_default_na=False,
+        usecols=lambda column: column.strip() in {"source_id", "target_id"}
     )
+    edges.columns = edges.columns.str.strip()
+    for column in ("source_id", "target_id"):
+        edges[column] = edges[column].str.strip()
 
     graph_df, community_df, component_sizes, graphs = (
         compute_graph_features(
@@ -221,8 +231,11 @@ def predict(req: PredictRequest):
 
     graph_nodes = GRAPH_CACHE[req.analysisId]["nodes"]
 
-    scores = []
+    if not req.instances:
+        return model_response(req, [])
 
+    input_rows = []
+    graph_rows = []
     for instance in req.instances:
 
         graph = graph_nodes.get(instance.id)
@@ -258,18 +271,16 @@ def predict(req: PredictRequest):
             ]
         })
 
-        input_df = pd.DataFrame([row])
+        input_rows.append(row)
+        graph_rows.append(graph)
 
-        input_df = input_df[required_features]
-
-        probability = model.predict_proba(
-            input_df
-        )[0][list(model.classes_).index(1)]
-
-        scores.append({
+    input_df = pd.DataFrame(input_rows, columns=required_features)
+    positive_class = list(model.classes_).index(1)
+    probabilities = model.predict_proba(input_df)[:, positive_class]
+    scores = [
+        {
             "id": instance.id,
             "score": float(probability),
-
             "graph": {
                 "communityId": graph["community_id"],
                 "pagerank": float(graph["pagerank"]),
@@ -278,8 +289,13 @@ def predict(req: PredictRequest):
                 "totalDegree": int(graph["total_deg"]),
                 "communitySize": int(graph["community_size"])
             }
-        })
+        }
+        for instance, graph, probability in zip(req.instances, graph_rows, probabilities)
+    ]
+    return model_response(req, scores)
 
+
+def model_response(req, scores):
     return {
         "model": MODEL_NAMES[req.model],
         "modelVersion": "1.0",

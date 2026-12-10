@@ -12,7 +12,7 @@ exports.errorHandler = (err, req, res, _next) => {
 
   if (err instanceof multer.MulterError) {
     status = err.code === 'LIMIT_FILE_SIZE' ? 413 : 400;
-    message = err.code === 'LIMIT_FILE_SIZE' ? 'File rejected: over 100 MB' : err.message;
+    message = err.code === 'LIMIT_FILE_SIZE' ? 'File rejected: over 600 MB' : err.message;
     code = err.code === 'LIMIT_FILE_SIZE' ? 'FILE_TOO_LARGE' : 'UPLOAD_ERROR';
   } else if (err.name === 'CastError') {
     status = 400;
