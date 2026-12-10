@@ -7,6 +7,7 @@ const ApiError = require('../utils/ApiError');
 const asyncHandler = require('../utils/asyncHandler');
 const { KINDS, SCHEMAS } = require('../utils/constants');
 const { readHead } = require('../services/csv');
+const { ellipticFormat, normalizeElliptic } = require('../services/elliptic-upload');
 const { runValidation, pendingChecks } = require('../services/validation.service');
 const { deleteAnalysis } = require('../services/analysis.service');
 
@@ -80,16 +81,24 @@ exports.uploadFile = asyncHandler(async (req, res) => {
     if (!req.file) throw new ApiError(400, 'No file received. Send a multipart field named "file".', 'NO_FILE');
     if (req.file.size === 0) throw new ApiError(422, 'File rejected: file is empty', 'EMPTY_FILE');
 
-    const head = await readHead(tmp, 4);
+    let head = await readHead(tmp, 4);
     if (!head.length) throw new ApiError(422, 'File rejected: file is empty', 'EMPTY_FILE');
-    const headers = head[0].map((h) => h.trim());
+    let headers = head[0].map((h) => h.trim());
 
     const requested = req.query.kind;
     if (requested && !KINDS.includes(requested)) throw new ApiError(400, `kind must be one of ${KINDS.join(', ')}`);
-    const detected = detectKind(headers);
+    const format = ellipticFormat(head[0], requested);
+    const detected = detectKind(headers) || format?.kind;
     const kind = requested || detected;
     if (!kind || (requested && detected && requested !== detected)) {
       throw new ApiError(422, 'File rejected: columns do not match transactions, edges or classes', 'UNRECOGNIZED_FILE', { expected: SCHEMAS });
+    }
+
+    if (format) {
+      try { await normalizeElliptic(tmp, format); }
+      catch (error) { throw new ApiError(422, error.message, 'INVALID_ELLIPTIC_CSV'); }
+      head = await readHead(tmp, 4);
+      headers = format.header;
     }
 
     const dir = path.join(config.uploadDir, String(ds._id));

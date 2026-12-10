@@ -10,14 +10,14 @@ From the repository root, start MongoDB and the API. Open `http://localhost:4000
 docker compose up --build
 ```
 
-The default Compose configuration uses mock scoring. To use the bundled trained models, set `MODEL_SERVICE_MODE=http` in the root `.env` and run `docker compose --profile model up --build`.
+Compose starts the bundled Python model service and uses trained scoring by default. If you previously copied `.env.example`, update `MODEL_SERVICE_MODE=http` and remove any `MODEL_SERVICE_URL=http://localhost:8000` override before starting Compose. Inside Compose the API uses `http://model-service:8000`. Open `http://localhost:4000/api/models` to verify `mode: "http"`, `serviceReachable: true` and the available trained model variants. Set `MODEL_SERVICE_MODE=mock` only for development runs.
 
-The upload screen takes `transactions.csv` (`transaction_id`, `time_step`, `feature_1` through `feature_165` for trained inference), `edges.csv` (`source_id`, `target_id`) and `classes.csv` (`transaction_id`, `class`). Class values are `licit`, `illicit` and `unknown`. Create a dataset, upload the files, then validate it before starting an analysis.
+The upload screen takes `transactions.csv` (`transaction_id`, `time_step`, `feature_1` through `feature_165` for trained inference), `edges.csv` (`source_id`, `target_id`) and `classes.csv` (`transaction_id`, `class`). Class values are `licit`, `illicit` and `unknown`. The original Elliptic features (headerless), edge list (`txId1,txId2`), and classes (`txId,class` with `1`, `2`, `unknown`) are also accepted and normalized on upload. Create a dataset, upload the files, then validate it before starting an analysis.
 
 ## Run locally
     cp .env.example .env
     npm install
-    npm run dev            # needs MongoDB running
+    npm run dev            # needs MongoDB and the Python service running
     npm run test:validation   # validation engine tests (no DB needed)
 
 ## Increment 1 API
@@ -69,7 +69,7 @@ Two separate concepts, as in the Risk alerts screen:
 - `POST /predict` accepts `analysisId`, `model`, `featureSet` and `instances` (each with `id`, `timeStep` and `features`). It returns one score and graph metrics per transaction.
 - `DELETE /graph/:analysisId` releases the prepared graph.
 
-For a local Python service, start it from `model-service-stub/` and set its `UPLOAD_DIR` to the same absolute directory as the Node upload folder. Set the Node service's `MODEL_SERVICE_MODE=http` and `MODEL_SERVICE_URL=http://localhost:8000`.
+For local development without Docker, install `model-service-stub/requirements.txt` in a Python virtual environment. From the repository root, set `UPLOAD_DIR` to the absolute path of the Node upload folder, then start `python -m uvicorn main:app --app-dir model-service-stub --port 8000` in one terminal and `npm run dev` with MongoDB running in another. Both services must use the same upload directory. The Node defaults are `MODEL_SERVICE_MODE=http` and `MODEL_SERVICE_URL=http://127.0.0.1:8000`.
 
 ## Tests
     npm test                     # validation + analysis core (no MongoDB needed)
@@ -200,9 +200,7 @@ Limits are kept in memory per process: with several API instances each has its o
 
 ## Docker
 ```bash
-docker compose up --build                    # API (port 4000) + MongoDB, built-in mock scoring
-docker compose --profile model up --build    # also the Python model service
-                                             # (use MODEL_SERVICE_MODE=http to make the API call it)
+docker compose up --build  # API (port 4000), MongoDB and trained Python inference
 ```
 - Uploaded CSVs are in the `uploads` volume and MongoDB data in `mongo-data`; both survive restarts. `docker compose down -v` deletes them.
 - MongoDB is **not published to the host** and has no password; only the API container can reach it. Do not publish its port without enabling authentication.
