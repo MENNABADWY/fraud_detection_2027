@@ -1,0 +1,7 @@
+fastapi
+uvicorn
+pandas
+networkx
+scikit-learn
+joblib
+xgboost

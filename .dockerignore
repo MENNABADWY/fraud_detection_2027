@@ -1,0 +1,9 @@
+node_modules
+uploads
+scripts
+model-service-stub
+*.zip
+.env
+.git
+npm-debug.log
+README.md

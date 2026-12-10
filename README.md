@@ -1,0 +1,213 @@
+# FraudGuard AI - Backend
+
+Node.js + Express + MongoDB (Mongoose).
+
+## Run
+    cp .env.example .env
+    npm install
+    npm run dev            # needs MongoDB running
+    npm run test:validation   # validation engine tests (no DB needed)
+
+## Increment 1 API
+| Method | Route | Purpose |
+|---|---|---|
+| POST | /api/datasets | Create a dataset `{name}` |
+| GET | /api/datasets | List datasets |
+| GET | /api/datasets/:id | Dataset, previews, summary, wizard `readiness` |
+| POST | /api/datasets/:id/files | Upload one CSV (multipart `file`). Type auto-detected from headers; `?kind=` optional. Re-uploading a kind replaces it |
+| DELETE | /api/datasets/:id/files/:kind | Remove a file |
+| POST | /api/datasets/:id/validate | Start validation (202), poll the next route |
+| GET | /api/datasets/:id/validation | The 8 checks, counts, row-level details |
+| DELETE | /api/datasets/:id | Delete dataset and files |
+
+## Try it
+    ID=$(curl -s -X POST localhost:4000/api/datasets -H 'content-type: application/json' -d '{"name":"October"}' | jq -r ._id)
+    curl -F file=@transactions.csv localhost:4000/api/datasets/$ID/files
+    curl -F file=@edges.csv        localhost:4000/api/datasets/$ID/files
+    curl -F file=@classes.csv      localhost:4000/api/datasets/$ID/files
+    curl -X POST localhost:4000/api/datasets/$ID/validate
+    curl localhost:4000/api/datasets/$ID/validation
+
+---
+# Increment 2 - Analysis (scoring + graph)
+
+Flow: dataset `ready` -> `POST /api/analyses` -> background job ->
+load labels -> build graph -> PageRank / degrees / Louvain communities -> score in batches via the model service -> save.
+
+| Method | Route | Purpose |
+|---|---|---|
+| GET | /api/models | Model cards for "Select model", feature sets, default settings, service reachability |
+| POST | /api/analyses | Start: `{datasetId, model, featureSet, threshold?, riskBands?{high,medium}, minCommunitySize?}` -> 202 |
+| GET | /api/analyses/:id | Poll: `status`, `stage`, `progress` (0-100), `message`, `summary`, `byTimeStep`, `modelInfo` |
+| GET | /api/analyses | Recent analyses (`?datasetId=&status=&limit=`) for the dashboard table |
+| POST | /api/analyses/:id/retry | Retry a failed analysis |
+| DELETE | /api/analyses/:id | Delete analysis and its results |
+
+`model`: logistic_regression, random_forest, xgboost, gcn.
+`featureSet`: local, local_aggregated, graph_enhanced (graph features are sent to the model only for this one).
+`stage`: queued, loading_data, building_graph, graph_metrics, scoring, completed, failed.
+
+Two separate concepts, as in the Risk alerts screen:
+- `threshold` (default 0.5): score >= threshold => predicted **illicit**
+- `riskBands` (default high >= 0.90, medium >= 0.75, else low): risk **level**
+
+## Model service contract (Python, REST)
+`GET /models` -> `{ "models": [{ "key", "name", "type", "available", "featureSets" }] }`
+
+`POST /predict`
+```json
+{ "model": "random_forest", "featureSet": "graph_enhanced",
+  "instances": [ { "id": "TX001", "timeStep": 1, "features": [0.42, ...],
+                   "graph": { "pagerank": 0.0187, "inDegree": 4, "outDegree": 8, "totalDegree": 12,
+                              "communityId": "C-018", "communitySize": 12 } } ] }
+```
+(`graph` only present when featureSet = graph_enhanced.) Response:
+```json
+{ "model": "Random Forest", "modelVersion": "1.2", "runId": "abc123", "source": "saved model artifact",
+  "scores": [ { "id": "TX001", "score": 0.97 } ] }
+```
+Every id must come back with a score in [0, 1] or the analysis fails. Batches are 1000 instances (`MODEL_BATCH_SIZE`).
+A working placeholder is in `model-service-stub/` - replace `score()` with real inference.
+
+## Switching from mock to your service
+    cd model-service-stub && pip install -r requirements.txt && uvicorn main:app --port 8000
+    # .env: MODEL_SERVICE_MODE=http
+
+## Tests
+    npm test                     # validation + analysis core (no MongoDB needed)
+    BIG=1 npm run test:core      # full size: 203,769 tx / 234,355 edges
+
+---
+# Increment 3 - Dashboard + Risk alerts
+
+## Dashboard
+`GET /api/dashboard[?datasetId=&analysisId=]` - one call for both dashboard screens.
+- `state: "no_dataset"` -> empty "Upload your data" screen
+- `state: "no_analysis"` -> dataset exists, nothing completed (includes `activeAnalysis` with stage/progress/error)
+- `state: "analyzed"` -> overview: `cards` (total tx, edges, illicit/unknown with %), `classDistribution`, `transactionsOverTime` (`[{timeStep,total,flagged}]`), `riskOverview`, `recentAnalyses`, `sidebar.riskAlerts` (the sidebar badge), `footer`, plus `datasets` for the dropdown.
+
+## Risk alerts (all need a completed analysis, else 409)
+| Method | Route | Purpose |
+|---|---|---|
+| GET | /api/analyses/:id/alerts/summary | 4 summary cards + "Model Information" panel |
+| GET | /api/analyses/:id/alerts/filters | Options for the filter bar (time steps, communities, ...) |
+| GET | /api/analyses/:id/transactions | Results table (filters, sort, paging) |
+| GET | /api/analyses/:id/transactions/export | **CSV of the current filtered view** |
+| GET | /api/analyses/:id/transactions/:transactionId | "Selected transaction" panel |
+
+Filter / sort / paging params (shared by the table and the export):
+`search` (id contains, case-insensitive), `timeStep`, `prediction` (illicit|licit), `riskLevel` (high|medium|low),
+`communityId` (`C-018` or `none`), `sort` (score|timeStep|transactionId|pagerank|degree), `order` (asc|desc, default desc for score), `page`, `pageSize` (1-100, default 10).
+
+The default view in your design is *Risk level = High*; the API applies no filter unless asked, so send `riskLevel=high` on first load.
+
+**Export Result**: call the export route with the *same query string as the table*. `page`/`pageSize` are ignored, every matching row is exported in the current sort order.
+Response is `text/csv` (UTF-8 with BOM for Excel) with `X-Total-Rows`. Fields starting with `= + - @` are prefixed with `'` to prevent spreadsheet formula injection.
+Columns: transaction_id, time_step, prediction, risk_score, risk_level, community_id, pagerank, in_degree, out_degree, total_degree, known_label.
+
+## End-to-end test
+    MONGO_URI=mongodb://127.0.0.1:27017 npm run test:api
+Uploads, validates, analyses, queries, exports, fails/retries and cleans up against a throw-away database.
+
+---
+# Increment 4 - Network explorer
+
+All routes need a completed analysis (else 409) and live under `/api/analyses/:id/network`.
+
+| Method | Route | Purpose |
+|---|---|---|
+| GET | `/overview` | Dataset name, last analysis time, the 4 cards (nodes, edges, communities, flagged) and the filter-bar options + defaults |
+| GET | `/suggestions?search=&limit=` | "Recent Transaction ID" box: top flagged transactions, or an id-prefix search |
+| GET | `/graph` | The "Transaction network" panel: nodes + edges + legend + caption (see below) |
+| GET | `/transactions/:transactionId` | "Selected Transaction" panel: prediction, risk score (0-1), PageRank, in/out/total degree, community id + size |
+| GET | `/transactions/:transactionId/neighbors` | "Transaction neighborhood" table (`direction=all|incoming|outgoing`, `sort=score|timeStep|transactionId`, `order`, `page`, `pageSize`) |
+| GET | `/communities` | Communities list (`sort=flagged|size|avgScore|maxScore|id`, `minFlagged`, paging) |
+| GET | `/communities/:communityId` | Community details: size, flagged count/%, avg/max score, risk mix, known labels, time-step range, most central member |
+| GET | `/communities/:communityId/members` | Members table (`selected=<txId>` marks the selected row, `riskLevel`, `sort`, paging) |
+| GET | `/export` | **Export Network** - the current view as JSON, or CSV (`format=csv&part=nodes|edges`) |
+
+## Graph view
+`GET /graph` params (the export route takes the same ones):
+
+- `transactionId` - centre of a neighborhood view. Omitted -> the highest-scoring flagged transaction that has connections.
+- `communityId` - show a whole community instead (use either this or `transactionId`).
+- `hops` 1 or 2 (default 1), `timeStep` (neighbors are limited to that step), `maxNodes` (default 60, max 300; export default 500, max 5000).
+- `nodeSize` = `pagerank|degree|score|fixed`, `nodeColor` = `prediction|riskLevel|community|knownLabel`.
+
+Each node has `status` (`flagged|not_flagged|not_scored`, the legend), `size` (0-1, scale it to pixels), `colorKey`, `isCenter`, and the score/PageRank/degree/community fields.
+Edges are `{source, target}` (directed). When a view has more nodes than `maxNodes`, the highest-scoring ones are kept, the selected transaction is always kept, and `truncated: true` is returned so the UI can show a notice.
+
+## Notes
+- **"Accounts" vs transactions:** the Community accounts mock-up lists ACC-ids. The dataset has transactions only (no account entity), so members are transactions. Rename the table in the UI, or add an accounts file in a later increment.
+- Risk level shown in tables is the configured score band (High/Medium/Low), not a fraud probability.
+- Export CSV neutralises ids that start with `= + - @`. The export is of the *current view*, not the whole graph.
+
+## Tests
+`npm run test:api` now covers increment 4. The graph, degrees and neighborhoods are checked against the uploaded edge list, not against the API's own output.
+
+---
+# Increment 5 - Model performance
+
+Metrics are computed from analyses you already ran: each analysis stores a score per transaction, and the dataset's `classes.csv` gives the true label. An **evaluation** scores one model on a **test split of time steps** (labeled `licit`/`illicit` only; `unknown` is excluded and counted).
+
+- **Baseline** = latest completed analysis with `local` or `local_aggregated` features. **Graph-enhanced** = latest completed `graph_enhanced` analysis. Run both for the same model to compare. Pass `baselineAnalysisId` / `graphAnalysisId` to pick specific ones.
+- Positive class = illicit; higher score = more illicit. Predicted illicit = `score >= threshold` (the evaluation's own threshold, the same for both variants).
+- A metric that is undefined (e.g. precision when nothing is predicted illicit) is `null`, not 0. A test range without illicit rows gives `warning` and no curves.
+- **Training/test leakage is not verified by this API.** The model service must be trained on time steps before `testFromTimeStep`. The evaluation stores the split so the UI can show it.
+
+## Evaluations
+| Method | Route | Purpose |
+|---|---|---|
+| GET | `/api/evaluations/config-options?datasetId=` | "Configure evaluation" form: time-step range, defaults (test from step 35 of 49, threshold 0.5), per model which analyses are available and whether a comparison is possible |
+| POST | `/api/evaluations` | `{datasetId, model, testFromTimeStep?, testToTimeStep?, threshold?, target?, baselineAnalysisId?, graphAnalysisId?}` -> 202. 409 `NO_ANALYSIS` when the model has no completed analysis |
+| GET | `/api/evaluations/:id` | Poll: `status` queued/running/completed/failed, `config`, `results.baseline` / `results.graph` (counts, metrics, confusion, `roc[]`, `pr[]`) |
+| GET | `/api/evaluations?datasetId=&model=&status=` | List (curves left out) |
+| GET | `/api/evaluations/:id/export?format=json\|csv` | **Export Results** (CSV = one row per variant) |
+| DELETE | `/api/evaluations/:id` | Remove |
+
+Curves hold at most 200 points. ROC points are `{fpr, tpr, threshold}`, PR points `{recall, precision, threshold}` (PR starts at recall 0 / precision 1, as in scikit-learn). `prAuc` is average precision.
+Deleting an analysis deletes the evaluations built on it. `analysis.evaluationStatus` becomes `completed` once an evaluation covers it (shown in the dashboard's Recent Analysis table).
+
+## Screens
+- `GET /api/performance?datasetId=&model=&variant=baseline|graph` - **Performance overview**: `models[]` (the 4 cards with `evaluationStatus`), `selected.metrics` (precision, recall, f1, prAuc, accuracy, rocAuc), `comparison[]` (model comparison table), `diagnostics` (confusion matrix, PR curve, ROC curve, comparison chart). `state: "not_configured"` + `banner` drives the "Evaluation not configured" empty state. `model` defaults to the most recently evaluated one.
+- `GET /api/performance/comparison?datasetId=&model=` - **Baseline vs Graph-Enhanced**: both cards with status, `featureSetPerformance.rows` (baseline, graph, `delta` = graph - baseline), `impact` (`improved` / `declined` / `no_meaningful_change` / `not_evaluated`, decided on PR-AUC with a ±0.005 band), `configuration` (train/test steps, split, target, threshold, feature sets, date) and `fairComparison` checks, each computed from the real evaluation (`met` / `not_met` / `not_evaluated`; graph features being label-free is `by_design`).
+
+## Tests
+`npm test` now includes `test:metrics`: hand-checked cases plus a cross-check against scikit-learn (set `SKLEARN_CASES=/path/cases.json` to also cross-check against scikit-learn; not needed for normal runs). `test:api` covers increment 5 and checks the evaluation's confusion counts against an independent count from the exported scores.
+
+**Mock model service:** its scores depend only on the transaction id, so every model and feature set gives identical, label-independent scores (expect precision/recall near the prevalence and no graph improvement). Real metrics need your Python service.
+
+---
+# Increment 6 - Rate limiting, API docs, Docker
+
+**There is no authentication** (not part of this project). The API is open, including the delete endpoints: run it on a trusted network or behind your own gateway, and set `CORS_ORIGIN` to your front-end origin.
+
+## API docs (Swagger)
+- UI: `GET /api/docs` - raw spec: `GET /api/openapi.json` (OpenAPI 3.0, source in `src/docs/openapi.js`).
+- `npm run test:docs` fails if a route exists in Express but not in the spec (or the reverse), so the docs cannot silently drift.
+
+## Rate limiting
+Per client IP, fixed window (default 60 s), via `express-rate-limit`. Exceeding a limit returns **429** `{ "error": { "code": "RATE_LIMITED", "details": { "retryAfterSeconds" } } }` with `Retry-After` and `RateLimit-*` headers.
+
+| Limit | Applies to | Default / window | Env var |
+|---|---|---|---|
+| general | everything under `/api` except `/api/health` and the docs | 600 | `RATE_LIMIT_MAX` |
+| heavy | `POST /analyses`, `POST /analyses/:id/retry`, `POST /evaluations` | 20 | `RATE_LIMIT_HEAVY_MAX` |
+| upload | `POST /datasets/:id/files` | 60 | `RATE_LIMIT_UPLOAD_MAX` |
+| export | any `GET .../export` | 30 | `RATE_LIMIT_EXPORT_MAX` |
+
+Heavy, upload and export requests count against both their own limit and the general one. The general limit is high on purpose because the UI polls analysis progress. `RATE_LIMIT_WINDOW_MS` sets the window; `RATE_LIMIT_ENABLED=false` turns everything off (also off when `NODE_ENV=test`).
+**Behind nginx or a load balancer set `TRUST_PROXY=1`**, otherwise every client shares the proxy's IP and one budget.
+Limits are kept in memory per process: with several API instances each has its own counters.
+
+## Docker
+```bash
+docker compose up --build                    # API (port 4000) + MongoDB, built-in mock scoring
+docker compose --profile model up --build    # also the Python model service stub
+                                             # (use MODEL_SERVICE_MODE=http to make the API call it)
+```
+- Uploaded CSVs are in the `uploads` volume and MongoDB data in `mongo-data`; both survive restarts. `docker compose down -v` deletes them.
+- MongoDB is **not published to the host** and has no password; only the API container can reach it. Do not publish its port without enabling authentication.
+- Settings (`PORT`, `CORS_ORIGIN`, `MODEL_SERVICE_MODE`, `RATE_LIMIT_*`, `TRUST_PROXY`) can be put in a `.env` file next to `docker-compose.yml`.
+- The image runs as the non-root `node` user and has a health check on `/api/health`.
+- **Not tested here:** the sandbox this was built in has no Docker. The compose file parses and the production-only dependency install (`npm ci --omit=dev`) starts the app, but I have not run `docker compose up`.

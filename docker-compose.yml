@@ -1,0 +1,45 @@
+# docker compose up --build                      -> API + MongoDB, built-in mock scoring
+# docker compose --profile model up --build      -> also starts the Python model service (set MODEL_SERVICE_MODE=http)
+services:
+  mongo:
+    image: mongo:7
+    restart: unless-stopped
+    volumes:
+      - mongo-data:/data/db
+    # not published to the host: MongoDB has no authentication here, only the API container can reach it
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  api:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      mongo:
+        condition: service_healthy
+    ports:
+      - "${PORT:-4000}:4000"
+    environment:
+      PORT: 4000
+      MONGO_URI: mongodb://mongo:27017/fraudguard
+      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:5173}
+      MODEL_SERVICE_MODE: ${MODEL_SERVICE_MODE:-mock}
+      MODEL_SERVICE_URL: ${MODEL_SERVICE_URL:-http://model-service:8000}
+      RATE_LIMIT_ENABLED: ${RATE_LIMIT_ENABLED:-true}
+      TRUST_PROXY: ${TRUST_PROXY:-}
+    volumes:
+      - uploads:/data/uploads
+
+  model-service:
+    profiles: ["model"]
+    build: ./model-service-stub
+    restart: unless-stopped
+    volumes:
+    - uploads:/data/uploads:ro
+
+
+volumes:
+  mongo-data:
+  uploads:
