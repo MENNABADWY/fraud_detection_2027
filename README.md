@@ -2,7 +2,19 @@
 
 Node.js + Express + MongoDB (Mongoose).
 
-## Run
+## Run the application
+
+From the repository root, start MongoDB and the API. Open `http://localhost:4000/` for the frontend. The UI and API share the same origin.
+
+```bash
+docker compose up --build
+```
+
+The default Compose configuration uses mock scoring. To use the bundled trained models, set `MODEL_SERVICE_MODE=http` in the root `.env` and run `docker compose --profile model up --build`.
+
+The upload screen takes `transactions.csv` (`transaction_id`, `time_step`, `feature_1` through `feature_165` for trained inference), `edges.csv` (`source_id`, `target_id`) and `classes.csv` (`transaction_id`, `class`). Class values are `licit`, `illicit` and `unknown`. Create a dataset, upload the files, then validate it before starting an analysis.
+
+## Run locally
     cp .env.example .env
     npm install
     npm run dev            # needs MongoDB running
@@ -43,8 +55,8 @@ load labels -> build graph -> PageRank / degrees / Louvain communities -> score 
 | POST | /api/analyses/:id/retry | Retry a failed analysis |
 | DELETE | /api/analyses/:id | Delete analysis and its results |
 
-`model`: logistic_regression, random_forest, xgboost, gcn.
-`featureSet`: local, local_aggregated, graph_enhanced (graph features are sent to the model only for this one).
+`model`: logistic_regression, random_forest, xgboost.
+`featureSet`: local, local_graph, all_reference (when the selected model supports it).
 `stage`: queued, loading_data, building_graph, graph_metrics, scoring, completed, failed.
 
 Two separate concepts, as in the Risk alerts screen:
@@ -52,26 +64,12 @@ Two separate concepts, as in the Risk alerts screen:
 - `riskBands` (default high >= 0.90, medium >= 0.75, else low): risk **level**
 
 ## Model service contract (Python, REST)
-`GET /models` -> `{ "models": [{ "key", "name", "type", "available", "featureSets" }] }`
+- `GET /models` lists models and their available feature sets.
+- `POST /prepare` accepts `analysisId`, `transactionsPath` and `edgesPath`, then computes graph metrics from the mounted CSVs.
+- `POST /predict` accepts `analysisId`, `model`, `featureSet` and `instances` (each with `id`, `timeStep` and `features`). It returns one score and graph metrics per transaction.
+- `DELETE /graph/:analysisId` releases the prepared graph.
 
-`POST /predict`
-```json
-{ "model": "random_forest", "featureSet": "graph_enhanced",
-  "instances": [ { "id": "TX001", "timeStep": 1, "features": [0.42, ...],
-                   "graph": { "pagerank": 0.0187, "inDegree": 4, "outDegree": 8, "totalDegree": 12,
-                              "communityId": "C-018", "communitySize": 12 } } ] }
-```
-(`graph` only present when featureSet = graph_enhanced.) Response:
-```json
-{ "model": "Random Forest", "modelVersion": "1.2", "runId": "abc123", "source": "saved model artifact",
-  "scores": [ { "id": "TX001", "score": 0.97 } ] }
-```
-Every id must come back with a score in [0, 1] or the analysis fails. Batches are 1000 instances (`MODEL_BATCH_SIZE`).
-A working placeholder is in `model-service-stub/` - replace `score()` with real inference.
-
-## Switching from mock to your service
-    cd model-service-stub && pip install -r requirements.txt && uvicorn main:app --port 8000
-    # .env: MODEL_SERVICE_MODE=http
+For a local Python service, start it from `model-service-stub/` and set its `UPLOAD_DIR` to the same absolute directory as the Node upload folder. Set the Node service's `MODEL_SERVICE_MODE=http` and `MODEL_SERVICE_URL=http://localhost:8000`.
 
 ## Tests
     npm test                     # validation + analysis core (no MongoDB needed)
@@ -150,7 +148,7 @@ Edges are `{source, target}` (directed). When a view has more nodes than `maxNod
 
 Metrics are computed from analyses you already ran: each analysis stores a score per transaction, and the dataset's `classes.csv` gives the true label. An **evaluation** scores one model on a **test split of time steps** (labeled `licit`/`illicit` only; `unknown` is excluded and counted).
 
-- **Baseline** = latest completed analysis with `local` or `local_aggregated` features. **Graph-enhanced** = latest completed `graph_enhanced` analysis. Run both for the same model to compare. Pass `baselineAnalysisId` / `graphAnalysisId` to pick specific ones.
+- **Baseline** = latest completed analysis with `local` features. **Graph-enhanced** = latest completed `local_graph` analysis. Run both for the same model to compare. Pass `baselineAnalysisId` / `graphAnalysisId` to pick specific ones.
 - Positive class = illicit; higher score = more illicit. Predicted illicit = `score >= threshold` (the evaluation's own threshold, the same for both variants).
 - A metric that is undefined (e.g. precision when nothing is predicted illicit) is `null`, not 0. A test range without illicit rows gives `warning` and no curves.
 - **Training/test leakage is not verified by this API.** The model service must be trained on time steps before `testFromTimeStep`. The evaluation stores the split so the UI can show it.
@@ -169,7 +167,7 @@ Curves hold at most 200 points. ROC points are `{fpr, tpr, threshold}`, PR point
 Deleting an analysis deletes the evaluations built on it. `analysis.evaluationStatus` becomes `completed` once an evaluation covers it (shown in the dashboard's Recent Analysis table).
 
 ## Screens
-- `GET /api/performance?datasetId=&model=&variant=baseline|graph` - **Performance overview**: `models[]` (the 4 cards with `evaluationStatus`), `selected.metrics` (precision, recall, f1, prAuc, accuracy, rocAuc), `comparison[]` (model comparison table), `diagnostics` (confusion matrix, PR curve, ROC curve, comparison chart). `state: "not_configured"` + `banner` drives the "Evaluation not configured" empty state. `model` defaults to the most recently evaluated one.
+- `GET /api/performance?datasetId=&model=&variant=baseline|graph` - **Performance overview**: `models[]` (model cards with `evaluationStatus`), `selected.metrics` (precision, recall, f1, prAuc, accuracy, rocAuc), `comparison[]` (model comparison table), `diagnostics` (confusion matrix, PR curve, ROC curve, comparison chart). `state: "not_configured"` + `banner` drives the "Evaluation not configured" empty state. `model` defaults to the most recently evaluated one.
 - `GET /api/performance/comparison?datasetId=&model=` - **Baseline vs Graph-Enhanced**: both cards with status, `featureSetPerformance.rows` (baseline, graph, `delta` = graph - baseline), `impact` (`improved` / `declined` / `no_meaningful_change` / `not_evaluated`, decided on PR-AUC with a ±0.005 band), `configuration` (train/test steps, split, target, threshold, feature sets, date) and `fairComparison` checks, each computed from the real evaluation (`met` / `not_met` / `not_evaluated`; graph features being label-free is `by_design`).
 
 ## Tests
@@ -203,7 +201,7 @@ Limits are kept in memory per process: with several API instances each has its o
 ## Docker
 ```bash
 docker compose up --build                    # API (port 4000) + MongoDB, built-in mock scoring
-docker compose --profile model up --build    # also the Python model service stub
+docker compose --profile model up --build    # also the Python model service
                                              # (use MODEL_SERVICE_MODE=http to make the API call it)
 ```
 - Uploaded CSVs are in the `uploads` volume and MongoDB data in `mongo-data`; both survive restarts. `docker compose down -v` deletes them.

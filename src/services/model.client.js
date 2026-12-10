@@ -8,14 +8,14 @@
  * can be exercised without the Python service. Set it to "http" for the real one.
  */
 const config = require('../config');
-const { MODELS } = require('../utils/constants');
+const { MODELS, FEATURE_SETS } = require('../utils/constants');
 
 const cfg = config.modelService;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const staticCatalog = () =>
   Object.entries(MODELS).map(([key, m]) => ({
-    key, name: m.name, type: m.type, available: true, featureSets: ['local', 'local_aggregated', 'graph_enhanced'],
+    key, name: m.name, type: m.type, available: true, featureSets: Object.keys(FEATURE_SETS),
   }));
 
 async function http(path, init = {}) {
@@ -94,6 +94,8 @@ async function prepareGraph({
   transactionsPath,
   edgesPath
 }) {
+
+  if (cfg.mode === 'mock') return null;
 
   return await http('/prepare', {
     method: 'POST',

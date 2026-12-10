@@ -1,3 +1,4 @@
+const path = require('path');
 const express = require('express');
 const cors = require('cors');
 const helmet = require('helmet');
@@ -28,6 +29,7 @@ app.use('/api/evaluations', require('./routes/evaluations.routes'));
 app.use('/api/performance', require('./routes/performance.routes'));
 app.use('/api/models', require('./routes/models.routes'));
 
+app.use(express.static(path.join(__dirname, '..', 'frontend')));
 app.use(notFound);
 app.use(errorHandler);
 module.exports = app;

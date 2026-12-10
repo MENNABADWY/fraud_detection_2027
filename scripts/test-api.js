@@ -105,7 +105,7 @@ function cleanData(N = 4000, E = 5000) {
     assert.strictEqual((await api('POST', '/api/analyses', { datasetId: id, model: 'nope', featureSet: 'local' })).status, 400);
     assert.strictEqual((await api('POST', '/api/analyses', { datasetId: id, model: 'xgboost', featureSet: 'local', threshold: 2 })).status, 400);
     r = await api('GET', '/api/models'); assert.strictEqual(r.body.models.length, 4); ok('models + validation of settings');
-    r = await api('POST', '/api/analyses', { datasetId: id, model: 'random_forest', featureSet: 'graph_enhanced' });
+    r = await api('POST', '/api/analyses', { datasetId: id, model: 'random_forest', featureSet: 'local_graph' });
     assert.strictEqual(r.status, 202);
     const aid = r.body._id;
     r = await api('POST', '/api/analyses', { datasetId: id, model: 'xgboost', featureSet: 'local' });
@@ -136,7 +136,7 @@ function cleanData(N = 4000, E = 5000) {
     assert.strictEqual(r.body.cards.totalScored.count, 4000);
     assert.strictEqual(r.body.cards.predictedIllicit.count, S.predictedIllicit);
     assert.strictEqual(r.body.cards.predictedIllicit.rule, 'Risk score ≥ 0.5');
-    assert.strictEqual(r.body.modelInfo.featureSet, 'graph_enhanced'); ok('summary cards + model info');
+    assert.strictEqual(r.body.modelInfo.featureSet, 'local_graph'); ok('summary cards + model info');
     r = await api('GET', `/api/analyses/${aid}/alerts/filters`);
     assert.strictEqual(r.body.timeSteps.length, 49); assert.ok(r.body.communities.length > 0); ok('filter options');
 
@@ -361,7 +361,7 @@ function cleanData(N = 4000, E = 5000) {
       return { n: t.length, pos: c.tp + c.fn, unknown: rows.filter((x) => x.ts >= from && x.ts <= to && x.label === 'unknown').length, c };
     };
 
-    // graph-only evaluation (only the graph_enhanced analysis exists so far), defaults
+    // graph-only evaluation (only the local_graph analysis exists so far), defaults
     r = await api('POST', E(''), bodyOk); assert.strictEqual(r.status, 202);
     assert.strictEqual(r.body.config.testFromTimeStep, 35); assert.strictEqual(r.body.config.trainThroughTimeStep, 34); assert.ok(!r.body.baseline?.analysisId);
     let ev = await awaitEval(r.body._id);
@@ -381,7 +381,7 @@ function cleanData(N = 4000, E = 5000) {
     assert.strictEqual(r.body.impact.state, 'not_evaluated'); assert.strictEqual(r.body.baseline.status, 'awaiting_evaluation'); assert.strictEqual(r.body.graphEnhanced.status, 'evaluated');
 
     // baseline analysis, then compare
-    r = await api('POST', '/api/analyses', { datasetId: id, model: 'random_forest', featureSet: 'local_aggregated' }); assert.strictEqual(r.status, 202); const baseAid = r.body._id;
+    r = await api('POST', '/api/analyses', { datasetId: id, model: 'random_forest', featureSet: 'local' }); assert.strictEqual(r.status, 202); const baseAid = r.body._id;
     await poll(() => api('GET', `/api/analyses/${baseAid}`), (x) => ['completed', 'failed'].includes(x.body.status), 'baseline analysis');
     assert.strictEqual((await api('GET', `/api/analyses/${baseAid}`)).body.evaluationStatus, 'not_configured');
     assert.strictEqual((await api('GET', E(`/config-options?datasetId=${id}`))).body.models.find((m) => m.key === 'random_forest').canCompare, true);
@@ -396,7 +396,7 @@ function cleanData(N = 4000, E = 5000) {
     const baseCsv = await (await api('GET', `/api/analyses/${baseAid}/transactions/export`, null, true)).text();
     const rowsBase = baseCsv.replace(/^\uFEFF/, '').trim().split('\r\n').slice(1).map((l) => { const f = l.split(','); return { ts: Number(f[1]), score: Number(f[3]), label: f.at(-1) }; });
     assert.deepStrictEqual(ev.results.baseline.confusion, manual(rowsBase, 40, 49, 0.8).c);
-    assert.strictEqual(ev.results.baseline.featureSet, 'local_aggregated'); assert.strictEqual(ev.results.graph.featureSet, 'graph_enhanced');
+    assert.strictEqual(ev.results.baseline.featureSet, 'local'); assert.strictEqual(ev.results.graph.featureSet, 'local_graph');
     ok('baseline + graph evaluation with custom split (40-49) and threshold 0.8 matches independent counts');
     assert.strictEqual((await api('GET', `/api/analyses/${baseAid}`)).body.evaluationStatus, 'completed');
 
@@ -422,7 +422,7 @@ function cleanData(N = 4000, E = 5000) {
     // list, export, delete
     r = await api('GET', E(`?datasetId=${id}`)); assert.strictEqual(r.body.items.length, 2); assert.strictEqual(r.body.items[0].results.graph.roc, undefined);
     const xcsv = await api('GET', E(`/${evId}/export?format=csv`), null, true); assert.ok(xcsv.headers.get('content-disposition').includes('attachment'));
-    const xlines = (await xcsv.text()).replace(/^\uFEFF/, '').trim().split('\r\n'); assert.strictEqual(xlines.length, 3); assert.ok(xlines[0].startsWith('model,variant')); assert.ok(xlines[1].startsWith('random_forest,baseline,local_aggregated,0.8,40,49'));
+    const xlines = (await xcsv.text()).replace(/^\uFEFF/, '').trim().split('\r\n'); assert.strictEqual(xlines.length, 3); assert.ok(xlines[0].startsWith('model,variant')); assert.ok(xlines[1].startsWith('random_forest,baseline,local,0.8,40,49'));
     const xjson = await api('GET', E(`/${evId}/export?format=json`), null, true); assert.ok(JSON.parse(await xjson.text()).results.graph.roc.length > 2);
     assert.strictEqual((await api('GET', E(`/${evId}/export?format=xml`))).status, 400);
     assert.strictEqual((await api('DELETE', E(`/${evId}`))).status, 204);

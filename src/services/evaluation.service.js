@@ -7,7 +7,7 @@ const { MODELS } = require('../utils/constants');
 const { evaluateScores } = require('./metrics');
 
 const BASELINE_SETS = ['local', 'local_aggregated'];
-const GRAPH_SETS = ['graph_enhanced'];
+const GRAPH_SETS = ['local_graph', 'graph_enhanced'];
 const bad = (m) => new ApiError(400, m, 'INVALID_EVALUATION');
 
 /** Default split mirrors the usual 1-34 train / 35-49 test split on a 49-step dataset (first 70% train). */

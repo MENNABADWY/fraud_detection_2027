@@ -7,6 +7,7 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 
 COPY src ./src
+COPY frontend ./frontend
 
 # uploaded CSVs live here: mount a volume so they survive container restarts
 ENV UPLOAD_DIR=/data/uploads

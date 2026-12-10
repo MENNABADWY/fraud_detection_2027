@@ -57,7 +57,7 @@ module.exports = {
 
     '/api/analyses': {
       post: op('Analyses', 'Start an analysis (runs in the background, poll GET /api/analyses/{id})', {
-        body: bodyJson({ type: 'object', properties: { datasetId: { type: 'string' }, model: { type: 'string', enum: ['logistic_regression', 'random_forest', 'xgboost', 'gcn'] }, featureSet: { type: 'string', enum: ['local', 'local_aggregated', 'graph_enhanced'] }, threshold: { type: 'number', minimum: 0, maximum: 1, default: 0.5 } }, required: ['datasetId', 'model', 'featureSet'] }),
+        body: bodyJson({ type: 'object', properties: { datasetId: { type: 'string' }, model: { type: 'string', enum: ['logistic_regression', 'random_forest', 'xgboost'] }, featureSet: { type: 'string', enum: ['local', 'local_graph', 'all_reference'] }, threshold: { type: 'number', minimum: 0, maximum: 1, default: 0.5 } }, required: ['datasetId', 'model', 'featureSet'] }),
         status: '202', errors: [400, 404, 409],
       }),
       get: op('Analyses', 'Recent analyses', { params: [q('datasetId', 'Filter by dataset'), q('limit', 'Max rows', { type: 'integer' })] }),

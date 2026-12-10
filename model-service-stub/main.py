@@ -1,9 +1,4 @@
-"""
-Placeholder model service. Implements the contract the Node backend expects.
-Replace score() with your real model inference (sklearn / xgboost / PyTorch Geometric...).
-
-Run:  pip install -r requirements.txt && uvicorn main:app --port 8000
-"""
+"""Model inference and graph features for the FraudGuard API."""
 import os
 import joblib
 import pandas as pd
@@ -17,23 +12,24 @@ from graph_features import compute_graph_features
 app = FastAPI(title="FraudGuard ML Service")
 
 
-MODELS_DIR = "models"
+MODELS_DIR = os.path.join(os.path.dirname(__file__), 'models')
+UPLOAD_DIR = os.environ.get('UPLOAD_DIR', '/data/uploads')
 
 MODEL_FILES = {
     "logistic_regression": {
-        "local": "logistic_regression__local.joblib",
-        "local_graph": "logistic_regression__local_graph.joblib"
+        "local": "logistic_regression_local.joblib",
+        "local_graph": "logistic_regression_local_plus_graph.joblib"
     },
 
     "random_forest": {
-        "local": "random_forest__local.joblib",
-        "local_graph": "random_forest__local_graph.joblib",
-        "all_reference": "random_forest__all_reference.joblib"
+        "local": "random_forest_local.joblib",
+        "local_graph": "random_forest_local_plus_graph.joblib",
+        "all_reference": "random_forest_all_(reference).joblib"
     },
 
     "xgboost": {
-        "local": "xgboost__local.joblib",
-        "local_graph": "xgboost__local_graph.joblib"
+        "local": "xgboost_local.joblib",
+        "local_graph": "xgboost_local_plus_graph.joblib"
     }
 }
 
@@ -96,7 +92,7 @@ def validate_path(path):
     real_path = os.path.realpath(path)
 
     if not real_path.startswith(
-        os.path.realpath("/data/uploads") + os.sep
+        os.path.realpath(UPLOAD_DIR) + os.sep
     ):
         raise HTTPException(400, "Invalid dataset path")
 

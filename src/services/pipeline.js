@@ -1,3 +1,4 @@
+const { computeGraphMetrics } = require('./graph.service');
 const { openCsv } = require('./csv');
 async function* dataRows(file) {
   let header = null;
@@ -61,11 +62,22 @@ async function computeAnalysis({
 
   // 4. graph metrics
   stage('graph_metrics', 25, 'Computing PageRank, degrees and communities');
-const graph = await modelClient.prepareGraph({
-  analysisId: String(analysisId),
-  transactionsPath: paths.transactions,
-  edgesPath: paths.edges
-});
+  const remoteGraph = await modelClient.prepareGraph?.({
+    analysisId: String(analysisId),
+    transactionsPath: paths.transactions,
+    edgesPath: paths.edges,
+  });
+  const graph = remoteGraph ?? computeGraphMetrics(ids, edges, settings);
+  const remoteCommunityIds = new Map();
+  const communitiesForAnalysis = remoteGraph
+    ? remoteGraph.communities.filter(({ size }) => size >= (settings.minCommunitySize ?? 2))
+      .sort((a, b) => b.size - a.size || String(a.communityId).localeCompare(String(b.communityId)))
+      .map(({ communityId, size }, index) => {
+        const label = `C-${String(index + 1).padStart(3, '0')}`;
+        remoteCommunityIds.set(communityId, label);
+        return { communityId: label, size };
+      })
+    : graph.communities;
   // 5. scoring
   const total = ids.length;
   const acc = {
@@ -81,33 +93,29 @@ const graph = await modelClient.prepareGraph({
   const flush = async () => {
     if (!batch.length) return;
     const resp = await modelClient.predict({
-  analysisId: String(analysisId),
-  model,
-  featureSet,
-  instances: batch.map((b) => ({
-    id: b.id,
-    timeStep: b.timeStep,
-    features: b.features
-  }))
-});
+      analysisId: String(analysisId),
+      model,
+      featureSet,
+      instances: batch,
+    });
     if (!modelInfo) modelInfo = { name: resp.model || model, version: resp.modelVersion, runId: resp.runId, source: resp.source };
-const scores = new Map(
-  (resp.scores || []).map((s) => [String(s.id), s])
-);
+    const scores = new Map((resp.scores || []).map((s) => [String(s.id), s]));
     const docs = [];
     for (const b of batch) {
       const result = scores.get(b.id);
       const score = result?.score;
-      const g = result?.graph;
+      const g = result?.graph ?? b.graph;
       if (typeof score !== 'number' || !Number.isFinite(score) || score < 0 || score > 1) {
         throw new Error(`Model service returned no valid score (0-1) for transaction ${b.id}`);
       }
+      if (!g) throw new Error(`Model service returned no graph metrics for transaction ${b.id}`);
+      const communityId = remoteGraph ? remoteCommunityIds.get(g.communityId) ?? null : g.communityId;
       const prediction = score >= settings.threshold ? 'illicit' : 'licit';
       const riskLevel = riskLevelOf(score, settings.riskBands);
        
       docs.push({
         transactionId: b.id, timeStep: b.timeStep, label: labels.get(b.id) || 'unknown',
-        score, prediction, riskLevel, communityId: g.communityId,
+        score, prediction, riskLevel, communityId,
         pagerank: g.pagerank, inDegree: g.inDegree, outDegree: g.outDegree, totalDegree: g.totalDegree,
       });
       acc.scored++;
@@ -117,10 +125,10 @@ const scores = new Map(
       const t = byTs.get(b.timeStep) || { timeStep: b.timeStep, total: 0, flagged: 0 };
       t.total++; if (flagged) t.flagged++;
       byTs.set(b.timeStep, t);
-      if (g.communityId) {
-        const c = commAgg.get(g.communityId) || { flagged: 0, sum: 0, max: 0, n: 0 };
+      if (communityId) {
+        const c = commAgg.get(communityId) || { flagged: 0, sum: 0, max: 0, n: 0 };
         c.n++; c.sum += score; c.max = Math.max(c.max, score); if (flagged) c.flagged++;
-        commAgg.set(g.communityId, c);
+        commAgg.set(communityId, c);
       }
     }
     await sink.results(docs);
@@ -134,7 +142,10 @@ const scores = new Map(
       cols = {
         id: header.indexOf('transaction_id'),
         ts: header.indexOf('time_step'),
-        feats: header.map((h, i) => (/^feature_\d+$/.test(h) ? i : -1)).filter((i) => i >= 0),
+        feats: header.map((name, index) => ({ number: Number(/^feature_(\d+)$/.exec(name)?.[1]), index }))
+          .filter(({ number }) => Number.isInteger(number))
+          .sort((a, b) => a.number - b.number)
+          .map(({ index }) => index),
       };
     }
     const id = rec[cols.id].trim();
@@ -142,14 +153,14 @@ const scores = new Map(
       id,
       timeStep: Number(rec[cols.ts]),
       features: cols.feats.map((i) => Number(rec[i])),
-      graph: graph.nodes.get(id),
+      ...(!remoteGraph && { graph: graph.nodes.get(id) }),
     });
     if (batch.length >= batchSize) await flush();
   }
   await flush();
 
   // 6. aggregates
-  const communities = graph.communities.map(({ communityId, size }) => {
+  const communities = communitiesForAnalysis.map(({ communityId, size }) => {
     const c = commAgg.get(communityId) || { flagged: 0, sum: 0, max: 0, n: 0 };
     return { communityId, size, flaggedCount: c.flagged, avgScore: c.n ? c.sum / c.n : 0, maxScore: c.max };
   });
