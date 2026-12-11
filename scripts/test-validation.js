@@ -45,5 +45,18 @@ const w = (n, s) => { const p = path.join(dir, n); fs.writeFileSync(p, s); retur
   });
   assert.strictEqual(r.checks.find((c) => c.key === 'missing_columns').status, 'failed');
   console.log('missing columns: detected');
+  const strictPaths = { transactions: path.join(dir, 't1.csv'), edges: path.join(dir, 'e1.csv'), classes: path.join(dir, 'c1.csv') };
+  r = await validateFiles(strictPaths, { trainedFeatures: true });
+  assert.strictEqual(r.passed, false);
+  assert.match(r.checks.find(c => c.key === 'missing_columns').message, /165/);
+  const header = ['transaction_id', 'time_step', ...Array.from({ length: 165 }, (_, i) => `feature_${i + 1}`)];
+  strictPaths.transactions = w('full.csv', header.join(',') + '\n' + ['TX001', 1, ...Array(165).fill(0)].join(',') + '\n');
+  strictPaths.edges = w('full-edges.csv', 'source_id,target_id\n');
+  strictPaths.classes = w('full-classes.csv', 'transaction_id,class\nTX001,licit\n');
+  assert.strictEqual((await validateFiles(strictPaths, { trainedFeatures: true })).passed, true);
+  header[3] = 'feature_1';
+  strictPaths.transactions = w('duplicate-header.csv', header.join(',') + '\n');
+  assert.strictEqual((await validateFiles(strictPaths, { trainedFeatures: true })).passed, false);
+  console.log('trained inference: requires all 165 unique feature columns');
   console.log('ALL VALIDATION TESTS PASSED');
 })().catch((e) => { console.error(e); process.exit(1); });

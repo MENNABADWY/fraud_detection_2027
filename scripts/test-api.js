@@ -98,13 +98,32 @@ function cleanData(N = 4000, E = 5000) {
     r = await poll(() => api('GET', `/api/datasets/${id}/validation`), (x) => x.body.status !== 'validating', 'validation 2');
     assert.strictEqual(r.body.status, 'ready'); assert.strictEqual(r.body.readiness.canStartAnalysis, true);
     assert.strictEqual(r.body.summary.transactionRows, 4000); ok('clean dataset -> ready');
+    const uploaded = await require('../src/models/Dataset').findById(id);
+    uploaded.status = 'validating'; await uploaded.save();
+    assert.strictEqual((await api('DELETE', `/api/datasets/${id}/files/edges`)).status, 409);
+    assert.strictEqual((await upload(id, 'edges.csv', d.ed)).status, 409);
+    uploaded.status = 'ready'; await uploaded.save();
+    const removedPath = uploaded.files.edges.storedPath;
+    r = await api('DELETE', `/api/datasets/${id}/files/edges`);
+    assert.strictEqual(r.status, 200);
+    assert.ok(!r.body.files.edges && !fs.existsSync(removedPath));
+    assert.strictEqual(r.body.summary, undefined);
+    assert.strictEqual(r.body.validation.ranAt, null);
+    assert.strictEqual(r.body.readiness.canStartAnalysis, false);
+    assert.strictEqual((await api('POST', `/api/datasets/${id}/validate`)).status, 409);
+    assert.strictEqual((await api('POST', '/api/analyses', { datasetId: id, model: 'random_forest', featureSet: 'local' })).status, 409);
+    await upload(id, 'edges.csv', d.ed);
+    await api('POST', `/api/datasets/${id}/validate`);
+    r = await poll(() => api('GET', `/api/datasets/${id}/validation`), (x) => x.body.status !== 'validating', 'validation after removal');
+    assert.strictEqual(r.body.readiness.canStartAnalysis, true);
+    ok('validation locks file changes; remove clears server file/summary/readiness; replacement revalidates');
     r = await api('GET', '/api/dashboard');
     assert.strictEqual(r.body.state, 'no_analysis'); ok('dashboard: no_analysis');
 
     console.log('Increment 2: analysis');
     assert.strictEqual((await api('POST', '/api/analyses', { datasetId: id, model: 'nope', featureSet: 'local' })).status, 400);
     assert.strictEqual((await api('POST', '/api/analyses', { datasetId: id, model: 'xgboost', featureSet: 'local', threshold: 2 })).status, 400);
-    r = await api('GET', '/api/models'); assert.strictEqual(r.body.models.length, 4); ok('models + validation of settings');
+    r = await api('GET', '/api/models'); assert.strictEqual(r.body.models.length, 3); ok('models + validation of settings');
     r = await api('POST', '/api/analyses', { datasetId: id, model: 'random_forest', featureSet: 'local_graph' });
     assert.strictEqual(r.status, 202);
     const aid = r.body._id;
@@ -326,7 +345,7 @@ function cleanData(N = 4000, E = 5000) {
     // before any evaluation
     r = await api('GET', '/api/performance');
     assert.strictEqual(r.body.state, 'not_configured'); assert.strictEqual(r.body.evaluationStatus, 'not_configured'); assert.ok(r.body.banner);
-    assert.strictEqual(r.body.models.length, 4); assert.ok(r.body.models.every((m) => m.evaluationStatus === 'awaiting_evaluation'));
+    assert.strictEqual(r.body.models.length, 3); assert.ok(r.body.models.every((m) => m.evaluationStatus === 'awaiting_evaluation'));
     assert.strictEqual(r.body.selected.metrics, null); assert.strictEqual(r.body.diagnostics.confusionMatrix, null);
     r = await api('GET', '/api/performance/comparison');
     assert.strictEqual(r.body.state, 'not_configured'); assert.strictEqual(r.body.impact.state, 'not_evaluated'); assert.ok(r.body.fairComparison.every((c) => c.status === 'not_evaluated' || c.status === 'by_design'));

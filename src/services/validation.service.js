@@ -25,7 +25,7 @@ async function scan(file, state, onHeader, onRow) {
  * Pure function (no DB): validates the three CSV files and returns the 8 check results.
  * paths = { transactions, edges, classes }
  */
-async function validateFiles(paths) {
+async function validateFiles(paths, { trainedFeatures = false } = {}) {
   const checks = Object.fromEntries(
     CHECKS.map(([key, label, ok]) => [key, { key, label, status: 'passed', errorCount: 0, details: [], message: ok }])
   );
@@ -60,6 +60,13 @@ async function validateFiles(paths) {
     if (tsIdx < 0) miss.push('time_step');
     if (!featIdx.length) miss.push('feature_1…');
     if (miss.length) { issue('missing_columns', 'transactions.csv', 1, `Missing column(s): ${miss.join(', ')}`); return false; }
+    if (trainedFeatures) {
+      const expected = ['transaction_id', 'time_step', ...Array.from({ length: 165 }, (_, i) => `feature_${i + 1}`)];
+      if (h.length !== expected.length || new Set(h).size !== expected.length || !expected.every(name => h.includes(name))) {
+        issue('missing_columns', 'transactions.csv', 1, 'Trained models require transaction_id, time_step and exactly feature_1 through feature_165');
+        return false;
+      }
+    }
     return true;
   }, (rec, row) => {
     const F = 'transactions.csv';
@@ -159,7 +166,7 @@ async function runValidation(datasetId) {
   if (!ds) return;
   try {
     const paths = Object.fromEntries(KINDS.map((k) => [k, ds.files[k].storedPath]));
-    const r = await validateFiles(paths);
+    const r = await validateFiles(paths, { trainedFeatures: require('../config').modelService.mode === 'http' });
     ds.validation = { ranAt: new Date(), passed: r.passed, blockingIssues: r.blockingIssues, checks: r.checks };
     ds.summary = r.summary;
     ds.status = r.passed ? 'ready' : 'needs_attention';

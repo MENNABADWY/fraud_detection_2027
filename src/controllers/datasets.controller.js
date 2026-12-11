@@ -47,6 +47,7 @@ const findOr404 = async (id) => {
 
 const busy = (ds) => {
   if (ds.status === 'analyzing') throw new ApiError(409, 'An analysis is running on this dataset', 'ANALYSIS_IN_PROGRESS');
+  if (ds.status === 'validating') throw new ApiError(409, 'Validation is running on this dataset', 'VALIDATION_IN_PROGRESS');
 };
 
 exports.create = asyncHandler(async (req, res) => {
@@ -96,7 +97,10 @@ exports.uploadFile = asyncHandler(async (req, res) => {
 
     if (format) {
       try { await normalizeElliptic(tmp, format); }
-      catch (error) { throw new ApiError(422, error.message, 'INVALID_ELLIPTIC_CSV'); }
+      catch (error) {
+        if (['ENOSPC', 'EDQUOT', 'EIO', 'EACCES'].includes(error.code)) throw error;
+        throw new ApiError(422, error.message, 'INVALID_ELLIPTIC_CSV');
+      }
       head = await readHead(tmp, 4);
       headers = format.header;
     }
@@ -139,6 +143,7 @@ exports.removeFile = asyncHandler(async (req, res) => {
   busy(ds);
   if (ds.files[kind]?.storedPath) fs.rmSync(ds.files[kind].storedPath, { force: true });
   ds.files[kind] = undefined;
+  ds.summary = undefined;
   ds.validation = { ranAt: null, passed: false, blockingIssues: 0, checks: pendingChecks() };
   ds.status = KINDS.some((k) => ds.files[k]) ? 'incomplete' : 'empty';
   await ds.save();
@@ -148,7 +153,7 @@ exports.removeFile = asyncHandler(async (req, res) => {
 // Starts validation in the background; the UI polls GET /:id/validation.
 exports.validate = asyncHandler(async (req, res) => {
   const ds = await findOr404(req.params.id);
-  busy(ds);
+  if (ds.status !== 'validating') busy(ds);
   const missing = KINDS.filter((k) => !ds.files[k]?.storedPath);
   if (missing.length) {
     throw new ApiError(409, `${missing.length} required file(s) missing: upload ${missing.map((k) => k + '.csv').join(', ')} then run validation`, 'MISSING_FILES', { missingFiles: missing });

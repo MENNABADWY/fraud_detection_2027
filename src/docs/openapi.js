@@ -5,7 +5,7 @@ const ref = (n) => ({ $ref: `#/components/schemas/${n}` });
 const json = (schema, description = 'OK') => ({ description, content: { 'application/json': { schema } } });
 const file = (description, type) => ({ description, headers: { 'Content-Disposition': { schema: { type: 'string' } } }, content: { [type]: { schema: { type: 'string' } } } });
 const err = (description) => ({ description, content: { 'application/json': { schema: ref('Error') } } });
-const E = { 400: err('Invalid request'), 404: err('Not found'), 409: err('Conflict with current state'), 429: err('Rate limited') };
+const E = { 400: err('Invalid request'), 404: err('Not found'), 409: err('Conflict with current state'), 413: err('File exceeds 1024 MB'), 429: err('Rate limited'), 507: err('Server storage is full') };
 const op = (tag, summary, { params = [], body, ok = json({ type: 'object' }), status = '200', errors = [] } = {}) => ({
   tags: [tag], summary, parameters: params,
   ...(body ? { requestBody: body } : {}),
@@ -44,13 +44,13 @@ module.exports = {
       delete: op('Datasets', 'Delete a dataset with its analyses, results and files', { params: [id('id', 'Dataset id')], status: '204', ok: { description: 'Deleted' }, errors: [404, 409] }),
     },
     '/api/datasets/{id}/files': {
-      post: op('Datasets', 'Upload or replace one CSV (multipart field "file"; max 600 MB)', {
-        params: [id('id', 'Dataset id'), q('kind', 'Which file', { type: 'string', enum: ['transactions', 'edges', 'classes'] }, { required: true })],
-        body: { required: true, content: { 'multipart/form-data': { schema: { type: 'object', properties: { file: { type: 'string', format: 'binary' } }, required: ['file'] } } } }, errors: [400, 404, 409],
+      post: op('Datasets', 'Upload or replace one CSV (multipart field "file"; max 1024 MB)', {
+        params: [id('id', 'Dataset id'), q('kind', 'Which file (auto-detected when omitted)', { type: 'string', enum: ['transactions', 'edges', 'classes'] })],
+        body: { required: true, content: { 'multipart/form-data': { schema: { type: 'object', properties: { file: { type: 'string', format: 'binary' } }, required: ['file'] } } } }, status: '201', errors: [400, 404, 409, 413, 507],
       }),
     },
     '/api/datasets/{id}/files/{kind}': {
-      delete: op('Datasets', 'Remove an uploaded file', { params: [id('id', 'Dataset id'), { name: 'kind', in: 'path', required: true, schema: { type: 'string', enum: ['transactions', 'edges', 'classes'] } }], status: '204', ok: { description: 'Removed' }, errors: [404, 409] }),
+      delete: op('Datasets', 'Remove an uploaded file and return the updated dataset', { params: [id('id', 'Dataset id'), { name: 'kind', in: 'path', required: true, schema: { type: 'string', enum: ['transactions', 'edges', 'classes'] } }], errors: [404, 409] }),
     },
     '/api/datasets/{id}/validate': { post: op('Datasets', 'Run the 8 validation checks', { params: [id('id', 'Dataset id')], errors: [404, 409] }) },
     '/api/datasets/{id}/validation': { get: op('Datasets', 'Latest validation report and readiness state', { params: [id('id', 'Dataset id')], errors: [404] }) },

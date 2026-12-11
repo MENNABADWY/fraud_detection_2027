@@ -6,6 +6,20 @@ const express = require('express');
 const app = require('../src/app');
 const spec = require('../src/docs/openapi');
 const { applyRateLimits, classify } = require('../src/middleware/rateLimit');
+const config = require('../src/config');
+const { errorHandler } = require('../src/middleware/error');
+const multer = require('multer');
+assert.strictEqual(config.maxUploadBytes, 1073741824);
+let errorStatus, errorBody;
+const response = { status(s) { errorStatus = s; return this; }, json(b) { errorBody = b; } };
+errorHandler(new multer.MulterError('LIMIT_FILE_SIZE'), {}, response);
+assert.strictEqual(errorStatus, 413); assert.match(errorBody.error.message, /1024 MB/);
+const originalEnv = config.env; config.env = 'production';
+const originalLog = console.error; console.error = () => {};
+try { errorHandler(Object.assign(new Error('disk exhausted'), { code: 'ENOSPC' }), {}, response); }
+finally { config.env = originalEnv; console.error = originalLog; }
+assert.strictEqual(errorStatus, 507); assert.strictEqual(errorBody.error.code, 'STORAGE_FULL');
+assert.match(errorBody.error.message, /storage is full/);
 
 // ---- 1. every Express route is documented, and every documented route exists
 function collect(stack, prefix = '') {

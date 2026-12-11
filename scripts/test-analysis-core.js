@@ -1,4 +1,6 @@
 // Tests graph metrics + the scoring pipeline end to end WITHOUT MongoDB (in-memory sink).
+process.env.NODE_ENV = 'test';
+process.env.MODEL_SERVICE_MODE = 'mock';
 const fs = require('fs');
 const os = require('os');
 const path = require('path');

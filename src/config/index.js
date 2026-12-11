@@ -6,7 +6,7 @@ module.exports = {
   port: Number(process.env.PORT) || 4000,
   mongoUri: process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/fraudguard',
   uploadDir: path.resolve(process.env.UPLOAD_DIR || 'uploads'),
-  maxUploadBytes: 600 * 1024 * 1024, // accommodates the full Elliptic features CSV
+  maxUploadBytes: 1024 * 1024 * 1024, // 1 GiB per file, including the full Elliptic features CSV
   // set TRUST_PROXY=1 when running behind nginx / a load balancer so rate limits see the real client IP
   trustProxy: process.env.TRUST_PROXY === undefined || process.env.TRUST_PROXY === '' ? false
     : /^\d+$/.test(process.env.TRUST_PROXY) ? Number(process.env.TRUST_PROXY) : process.env.TRUST_PROXY === 'true' ? true : process.env.TRUST_PROXY,
